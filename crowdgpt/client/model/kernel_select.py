@@ -122,6 +122,9 @@ def _attn_probe(name, device, sl, dtype, timed=False, reps=3):
     def once():
         qf, kf, vf = (t.detach().requires_grad_(True) for t in full)
         o = fn(qf, kf, vf)
+        # A build can expose the selector yet silently dispatch another SDPA backend.
+        if name == "cudnn" and "cudnn" not in type(o.grad_fn).__name__.lower():
+            raise RuntimeError("Training-length attention did not dispatch to cuDNN")
         torch.autograd.grad(o.float().sum(), (qf, kf, vf))
     once(); _device_sync(device)
     if not timed: return 0.0
@@ -138,6 +141,10 @@ def _select_attention(device, sl=config.MAX_SEQ_LEN, autocast=(False, None), emi
     mode = (os.environ.get("CROWDGPT_ATTN") or "auto").strip().lower()
     order = _attn_default_order(device)
     dtype = autocast[1] if autocast and autocast[0] and autocast[1] is not None else torch.float32
+    if mode == "cudnn" and (device.type != "cuda" or getattr(torch.version, "hip", None)
+                            or dtype not in (torch.float16, torch.bfloat16)):
+        say("CROWDGPT_ATTN=cudnn requires NVIDIA CUDA with BF16 or FP16. Using auto.")
+        mode = "auto"
     # On gfx1201 the FP32 math SDPA path materialises the 4096 x 4096
     # attention scores. BF16 still benefits from fused SDPA.
     if (mode == "auto" and sl >= 4096 and dtype == torch.float32
@@ -153,9 +160,12 @@ def _select_attention(device, sl=config.MAX_SEQ_LEN, autocast=(False, None), emi
     if nvidia_fp32:
         order = ["sdpa", "sdpa_chunkbwd", "sdpa_expanded"]
     previous = _ATTN_REPORT.get(key)
-    if previous and previous.get("order") == order and previous.get("policy") == mode:
+    if (previous and previous.get("order") == order and previous.get("policy") == mode
+            and (mode != "cudnn" or (previous.get("dtype") == str(dtype) and previous.get("sl") == sl))):
         return _ATTN_CHOICE[key]
     report = {"policy": mode, "device": str(device), "dtype": str(dtype), "tried": {}, "order": order}
+    if mode == "cudnn":
+        report["sl"] = sl
     if mode == "legacy" or order[0] in ("mx250", "sdpa_host"):
         # MX250 runs its own self-test at setup; DirectML has a single path.
         name = "legacy" if mode == "legacy" else order[0]

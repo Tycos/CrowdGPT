@@ -5,7 +5,7 @@ import torch.nn.functional as F
 
 try:  # torch>=2.5 backend selector; older builds leave cuDNN attention unavailable
     from torch.nn.attention import SDPBackend as _SDPBackend, sdpa_kernel as _sdpa_kernel
-except Exception:  # pragma: no cover - depends on the torch build
+except (ImportError, AttributeError):  # pragma: no cover - depends on the torch build
     _SDPBackend = None
     _sdpa_kernel = None
 
@@ -81,12 +81,10 @@ def _attn_sdpa_expanded(q, k, v):
 def _attn_cudnn(q, k, v):
     """cuDNN's fused SDPA backend, opt-in via CROWDGPT_ATTN=cudnn only.
 
-    Measured 2.45x faster than the default bf16 SDPA kernel on RTX 5080, but its
-    bf16 outputs/gradients differ from the fleet default, so auto and fastest
-    never pick it. The setup probe still checks it against the fp32 reference
-    and falls back to sdpa when cuDNN is unavailable (fp32, CPU, ROCm, old torch).
+    Keep the override local to this operation so the setup probe can still
+    compute its FP32 CPU reference and other devices retain their own policy.
     """
-    if _sdpa_kernel is None or _SDPBackend is None:
+    if _sdpa_kernel is None or not hasattr(_SDPBackend, "CUDNN_ATTENTION"):
         raise RuntimeError("cuDNN attention needs torch.nn.attention.sdpa_kernel")
     with _sdpa_kernel([_SDPBackend.CUDNN_ATTENTION]):
         return _attn_sdpa(q, k, v)
