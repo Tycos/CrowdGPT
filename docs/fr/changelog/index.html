@@ -29,6 +29,8 @@
 <div class="rel-panel" id="client">
 <section class="rel rel-next" aria-labelledby="next">
 <h2 id="next"><span class="rel-num">Prochaine version</span><span class="rel-badge upcoming">Pas encore publiée</span><a class="anchor" href="#next" aria-label="Lien vers la version Prochaine version">#</a></h2>
+<h3 class="rel-kind">Nouveau</h3>
+<ul lang="en"><li>On a 32 GB Radeon AI PRO R9700, set <code>CROWDGPT_R9700_FLA=1</code> to try the Crowd-v1.7 profile for compiled BF16 training with FLA. It requires a training budget of at least 28.8 GiB and respects the pool’s choice of optimiser (<a href="https://github.com/Vxtzq/CrowdGPT/pull/529">529</a>).</li><li>On NVIDIA GPUs, set <code>CROWDGPT_ATTN=cudnn</code> to try cuDNN attention for BF16 or FP16 training. The client checks the kernel before use and falls back if the check fails (<a href="https://github.com/Vxtzq/CrowdGPT/pull/530">530</a>).</li></ul>
 <h3 class="rel-kind">Modifié</h3>
 <ul lang="en"><li>With automatic updates enabled, supported Full and Everything installations can now add missing Triton and FLA packages at start-up. The task log explains why a client uses Torch. Set <code>CROWDGPT_AUTO_FLA=0</code> to skip automatic setup (<a href="https://github.com/Vxtzq/CrowdGPT/pull/490">490</a>).</li><li>SENECA Lab 4.10 lets you choose between a GPU speed test and Async training, with the full benchmark available as an extra option. If you reach a limit, the Lab explains why and shows when you can try again if a time is available (<a href="https://github.com/Vxtzq/CrowdGPT/pull/521">521</a>).</li></ul>
 <h3 class="rel-kind">Corrigé</h3>
