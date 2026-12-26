@@ -11,6 +11,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 try:  # pragma: no cover - depends on the environment, not on the code
@@ -771,6 +772,154 @@ class InductorSupportTest(_Clean):
              mock.patch.object(client.compiling, "_warm_compiled_block", side_effect=lambda m, bi, *a: warmed.append(bi)):
             self.assertTrue(client.compiling._apply_block_compile(model, 1, 8, (False, None)))
         self.assertEqual(warmed, [1, 2])
+
+
+class CudnnOptInTest(_Clean):
+    """CROWDGPT_ATTN=cudnn forces the cuDNN attention kernel, opt-in by name only."""
+
+    def setUp(self):
+        super().setUp()
+        self.dev = torch.device("cuda", 0)
+        patch = mock.patch.object(torch.version, "hip", None, create=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_cudnn_policy_prefers_the_cudnn_kernel(self):
+        os.environ["CROWDGPT_ATTN"] = "cudnn"
+        calls = []
+
+        def probe(name, *a, **kw):
+            calls.append(name)
+            return 0.0
+
+        with mock.patch.object(client.kernel_select, "_attn_probe", side_effect=probe):
+            for sl, dtype in ((64, torch.bfloat16), (64, torch.bfloat16),
+                              (64, torch.float16), (128, torch.float16)):
+                self.assertEqual(client.kernel_select._select_attention(self.dev, sl, (True, dtype)), "cudnn")
+        self.assertEqual(calls, ["cudnn"] * 3)
+
+    def test_ineligible_device_or_precision_uses_normal_policy(self):
+        os.environ["CROWDGPT_ATTN"] = "cudnn"
+        with mock.patch.object(client.kernel_select, "_attn_probe", return_value=0.0) as probe:
+            select = client.kernel_select._select_attention
+            select(CPU, 64, (True, torch.bfloat16))
+            with mock.patch.object(torch.version, "hip", "7.2"), mock.patch.dict(os.environ, CROWDGPT_ROCM_SDPA="1"):
+                select(self.dev, 64, (True, torch.bfloat16))
+            self.assertFalse(any(c.args[0] == "cudnn" for c in probe.call_args_list))
+            self.assertEqual(select(self.dev, 64, (True, torch.bfloat16)), "cudnn")
+            self.assertEqual(select(self.dev, 64, (False, None)), "sdpa")
+            self.assertEqual(client.kernel_select._ATTN_REPORT[("cuda", 0)]["policy"], "auto")
+
+    def test_silent_fallback_is_rejected_by_the_probe(self):
+        with mock.patch.dict(client.kernels._ATTN_KERNELS, cudnn=client.kernels._attn_sdpa):
+            with self.assertRaisesRegex(RuntimeError, "did not dispatch to cuDNN"):
+                client.kernel_select._attn_probe("cudnn", CPU, 16, torch.float32)
+
+    def test_cudnn_probe_failure_falls_back_to_the_auto_order(self):
+        os.environ["CROWDGPT_ATTN"] = "cudnn"
+        logs = []
+
+        def probe(name, *a, **kw):
+            if name == "cudnn":
+                raise RuntimeError("No available kernel")
+            return 0.0
+
+        with mock.patch.object(client.kernel_select, "_attn_probe", side_effect=probe):
+            got = client.kernel_select._select_attention(
+                self.dev, 64, (True, torch.bfloat16), emit=lambda kind, msg: logs.append(msg))
+        self.assertEqual(got, "sdpa")
+        tried = client.kernel_select._ATTN_REPORT[("cuda", 0)]["tried"]
+        self.assertIn("RuntimeError", tried["cudnn"])
+        self.assertEqual(tried["sdpa"], "ok")
+        self.assertTrue(any("Attention kernel: sdpa" in m for m in logs), logs)
+
+    def test_cudnn_is_explicit_only_and_not_in_fastest(self):
+        self.assertIn("cudnn", client.kernels._ATTN_KERNELS)
+        self.assertIn("cudnn", client.kernels._ATTN_EXPLICIT)
+        self.assertNotIn("cudnn", client.kernels._ATTN_FORCEABLE)
+        os.environ["CROWDGPT_ATTN"] = "fastest"
+        tried = []
+
+        def probe(name, *a, **kw):
+            tried.append(name)
+            return 0.01
+
+        with mock.patch.object(client.kernel_select, "_attn_probe", side_effect=probe):
+            client.kernel_select._select_attention(CPU, 64)
+        self.assertNotIn("cudnn", tried)
+
+    def test_attn_cudnn_wraps_sdpa_in_the_cudnn_backend(self):
+        fn = client.kernels._ATTN_KERNELS["cudnn"]
+        seen = {}
+
+        class _Ctx:
+            def __enter__(self):
+                seen["entered"] = True
+
+            def __exit__(self, *exc):
+                seen["exited"] = True
+                return False
+
+        def fake_kernel(backends):
+            seen["backends"] = list(backends)
+            return _Ctx()
+
+        def fake_sdpa(q, k, v):
+            seen["inside"] = seen.get("entered") and not seen.get("exited")
+            return "sdpa-out"
+
+        q, k, v = _qkv(T=8)
+        backend = SimpleNamespace(CUDNN_ATTENTION="cudnn-backend")
+        with mock.patch.object(client.kernels, "_sdpa_kernel", side_effect=fake_kernel, create=True), \
+                mock.patch.object(client.kernels, "_SDPBackend", backend), \
+                mock.patch.object(client.kernels, "_attn_sdpa", side_effect=fake_sdpa):
+            self.assertEqual(fn(q, k, v), "sdpa-out")
+        self.assertEqual(seen["backends"], ["cudnn-backend"])
+        self.assertTrue(seen["inside"])
+        self.assertTrue(seen["exited"])
+
+    def test_attn_cudnn_requires_torch_sdpa_kernel(self):
+        fn = client.kernels._ATTN_KERNELS["cudnn"]
+        q, k, v = _qkv(T=8)
+        with mock.patch.object(client.kernels, "_sdpa_kernel", None), \
+                mock.patch.object(client.kernels, "_attn_sdpa", side_effect=AssertionError("called sdpa")):
+            with self.assertRaises(RuntimeError):
+                fn(q, k, v)
+
+
+@unittest.skipUnless(
+    os.getenv("CROWDGPT_TEST_CUDNN") == "1"
+    and torch.cuda.is_available() and getattr(torch.version, "hip", None) is None
+    and hasattr(torch.cuda, "is_bf16_supported") and torch.cuda.is_bf16_supported(),
+    "set CROWDGPT_TEST_CUDNN=1 on a cuDNN attention capable NVIDIA GPU",
+)
+class CudnnGpuTest(_Clean):
+    def test_cudnn_probe_passes_on_cuda_bf16(self):
+        dev = torch.device("cuda", 0)
+        with mock.patch.dict(os.environ, {"CROWDGPT_ATTN": "cudnn"}):
+            name = client.kernel_select._select_attention(dev, 4096, (True, torch.bfloat16))
+        self.assertEqual(name, "cudnn")
+        self.assertEqual(client.kernel_select._ATTN_REPORT[("cuda", 0)]["tried"].get("cudnn"), "ok")
+
+        # Match the compiled Crowd-v1.7 GQA layout and inspect both directions.
+        def qkv(heads):
+            return torch.zeros((2, 4096, heads, 96), device=dev, dtype=torch.bfloat16,
+                               requires_grad=True).transpose(1, 2)
+
+        inputs = (qkv(16), qkv(4), qkv(4))
+        compiled = torch.compile(client.kernels._ATTN_KERNELS[name], dynamic=False)
+
+        def step():
+            y = compiled(*inputs)
+            torch.autograd.grad(y, inputs, torch.ones_like(y))
+            torch.cuda.synchronize(dev)
+
+        step()
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as trace:
+            step()
+        ops = {event.key for event in trace.key_averages()}
+        self.assertTrue(ops & {"aten::_cudnn_attention_forward", "aten::_scaled_dot_product_cudnn_attention"}, ops)
+        self.assertTrue(ops & {"aten::_cudnn_attention_backward", "aten::_scaled_dot_product_cudnn_attention_backward"}, ops)
 
 
 if __name__ == "__main__":
