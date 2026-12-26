@@ -66,7 +66,10 @@ def _build_optimizers(model, lr=1e-4, force_mode=None, force_lr=False):
         )
         bucket = groups.setdefault(p.device.type, ([], []))
         bucket[1 if no_decay else 0].append(p)
-    use_8bit = (optim_capability._predict_optim(device_state.train_backend, force_mode=force_mode) == "adamw8bit"); opts = []
+    r9700_fp32 = getattr(model, "_r9700_fp32_moments", False) is True and force_mode != "adamw8bit"
+    use_8bit = not r9700_fp32 and optim_capability._predict_optim(
+        device_state.train_backend, force_mode=force_mode) == "adamw8bit"
+    opts = []
     offload = bool(getattr(model, "optim_offload", False)) and not use_8bit
     for dev_type, (decay_ps, nodecay_ps) in groups.items():
         pgs = []
@@ -76,6 +79,14 @@ def _build_optimizers(model, lr=1e-4, force_mode=None, force_lr=False):
         o = None
         if dev_type == 'cuda' and offload:
             o = offload_adamw._OffloadAdamW(pgs, lr=base_lr, betas=(0.9, 0.95), weight_decay=0.01)
+        elif dev_type == 'cuda' and r9700_fp32:
+            # Use a distinct optimizer type so a saved 8-bit layout cannot be
+            # restored into FP32 moments or vice versa.
+            try:
+                import bitsandbytes as bnb
+                o = bnb.optim.AdamW32bit(pgs, lr=base_lr, betas=(0.9, 0.95), weight_decay=0.01)
+            except (ImportError, AttributeError, OSError):
+                pass  # The standard torch AdamW fallback also keeps FP32 moments.
         elif dev_type == 'cuda' and use_8bit:
             try:
                 import bitsandbytes as bnb
