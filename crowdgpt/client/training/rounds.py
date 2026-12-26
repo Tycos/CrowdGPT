@@ -10,7 +10,7 @@ from crowdgpt.client.device import device_state, memory_probe, accel, hardware, 
 from crowdgpt.client.model import tokenizer, crowd_v17
 from crowdgpt.client.training import (
     degrade_ladder, trainstep, model_build, multigpu, offload_adamw, adamw, solo_adamw, unit_checkpoint, gradients,
-    projection, guard, heap, learning_rate, task_meta, round_autocast, loss_summary,
+    projection, guard, heap, learning_rate, task_meta, round_autocast, loss_summary, r9700,
 )
 
 log = logging.getLogger("client")
@@ -182,6 +182,7 @@ def run_single_round_wrapper(srv, at, se, emit, stop_after=None):
                                                          allow_bf16_saved_acts=_allow_bf16_saved_acts,
                                                          fallback_predegrade=std_predegrade)
         if model is None: return
+        r9700.configure(model, bs, sl, (ua, ad), optim_mode, emit)
         # Host-RAM guard (dde7e3f; its call sites were lost in upstream's merge c78fea1). Release the
         # model-build transient (CPU-side construction copies freed by the device moves) before
         # measuring, or the guard reads the spike, not steady state. Non-fatal here (#281): the model is
@@ -299,7 +300,9 @@ def run_single_round_wrapper(srv, at, se, emit, stop_after=None):
             solo_adamw.clear()
             if tid:
                 transport._release_task_on_coordinator(srv, h, tid, emit=emit, se=se)
-        emit('log', f"Backend: {device_state.train_backend} | autocast: {ua} | bs={bs} | accum={as_} | lr={_peak_base_lr:g} | warmup={getattr(nfg, 'warmup_steps', cc_warmup)} | dtype={'bf16' if ua else 'fp32'} | engram={'on' if config.ENGRAM_ACTIVE else 'off'} | optim={optim_capability._predict_optim(device_state.train_backend, force_mode=optim_mode)}{'+offload' if getattr(model, 'optim_offload', False) else ''}")
+        reported_optim = ("adamw32" if getattr(model, "_r9700_fp32_moments", False) is True
+                          else optim_capability._predict_optim(device_state.train_backend, force_mode=optim_mode))
+        emit('log', f"Backend: {device_state.train_backend} | autocast: {ua} | bs={bs} | accum={as_} | lr={_peak_base_lr:g} | warmup={getattr(nfg, 'warmup_steps', cc_warmup)} | dtype={'bf16' if ua else 'fp32'} | engram={'on' if config.ENGRAM_ACTIVE else 'off'} | optim={reported_optim}{'+offload' if getattr(model, 'optim_offload', False) else ''}")
         cs_ = time.time(); _train_t0 = time.monotonic(); _train_tt0 = tt; target_micro_steps = 100
         task_ce = loss_summary.NextTokenCE((_resumed or {}).get("next_token_ce"))
         if cohort_mode: target_micro_steps = int(cc_steps); emit('status', 'training')
