@@ -5,6 +5,11 @@ the next version here and in `SERVER_VERSION` in server.py, and the running serv
 in `/health` and in `/api/stats` (`serverVersion`). The format follows Keep a Changelog 1.1.0, with
 New in place of Added.
 
+## 3.66 - 2027-01-02
+
+### Fixed
+- Banning a user with pending-delta purging enabled now also removes their queued deltas from the online aggregation queue, completed round pools, and open chunked uploads. Resetting a run's pools and round now also clears waiting clients and open uploads (#226).
+
 ## 3.65 - 2027-01-02
 
 ### Fixed
