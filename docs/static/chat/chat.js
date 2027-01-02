@@ -1324,7 +1324,11 @@ async function submitPrompt(text) {
       await new Promise(r => setTimeout(r, 500))
       cardEl.classList.remove('is-loading')
     }
+    const firstDock = !cardEl.classList.contains('docked')
     hideEmpty(); dock(true); scrollLog(true)
+    if (firstDock && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      await new Promise(r => setTimeout(r, 450))
+    }
     state.turn = createTurn(assistant, body, history)
     body.classList.remove('pending')
     await generateReply(state.turn)
