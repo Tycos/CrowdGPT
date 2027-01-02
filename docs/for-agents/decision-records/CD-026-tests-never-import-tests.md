@@ -22,11 +22,10 @@ None written.
 
 ## Consequences
 
-- The rule is stated in the architecture guide. Nothing enforces it: no test or CI check fails on a
-  `from test_... import`, and the tests at this commit have no such import. To find out: whether the
-  maintainer wants a check, which would be a few lines of `ast` like the import-cycle test.
+- The rule is stated in the architecture guide and enforced by `LayoutTest.test_tests_never_import_other_test_modules` in `tests/test_client/test_package.py` via an AST scan of `tests/`.
 
 ## Code
 
 - [tests/support/](../../../tests/support/) (the shared modules).
+- [tests/test_client/test_package.py](../../../tests/test_client/test_package.py) (`LayoutTest.test_tests_never_import_other_test_modules`).
 - Guide: [docs/repo-architecture.md](../../repo-architecture.md), "Tests never import other tests".

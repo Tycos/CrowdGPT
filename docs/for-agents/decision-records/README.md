@@ -59,7 +59,7 @@ describes, read the record and update or supersede it in the same change.
 |---|---|---|---|
 | [CD-024](CD-024-tests-mirror-the-package.md) | `tests/test_client/<area>/` mirrors crowdgpt/client/ and files are named after the module they test | stated | none |
 | [CD-025](CD-025-tests-folder-per-domain.md) | One `test_<domain>` folder per other domain; the test_ prefix avoids shadowing client.py and crowdgpt | stated | none |
-| [CD-026](CD-026-tests-never-import-tests.md) | Shared test code moved to tests/support/; the rule is by convention only, nothing enforces it | stated | Q038 |
+| [CD-026](CD-026-tests-never-import-tests.md) | Shared test code moved to tests/support/; enforced by an AST check in test_package.py | stated | Q038 |
 | [CD-027](CD-027-tests-stub-and-real-client-loaders.md) | stub_client runs without torch; real_client loads real torch/numpy and is None without them | stated | Q039, Q041 |
 | [CD-028](CD-028-tests-copy-client-with-its-manifest.md) | copy_client copies client.py, the package and the signed manifest; why the manifest is copied is not established (the docstring's reason contradicts _must_fetch); private_package isolates module state | not established (`private_package`: stated) | Q040 |
 | [CD-029](CD-029-tests-shared-fake-model.md) | One fake trunk serves the paradigm tests; what keeps it in step with SotaGPT is not established | stated | Q042 |

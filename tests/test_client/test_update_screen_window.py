@@ -21,6 +21,7 @@ and a thread that reads the window. Nothing after `_ensure_package()` runs (no t
 Needs pywebview with Qt WebEngine in the interpreter that runs it, or in the one named by
 CROWDGPT_TEST_GUI_PYTHON; skipped otherwise. Linux only.
 """
+import importlib.util
 import json
 import os
 import shutil
@@ -78,10 +79,27 @@ os._exit(0)
 '''
 
 
+def _current_python_has_gui_packages():
+    """Fast local check so missing GUI packages do not pay a subprocess probe."""
+    for mod in ("requests", "webview", "qtpy"):
+        try:
+            if importlib.util.find_spec(mod) is None:
+                return False
+        except (ImportError, ValueError):
+            return False
+    return True
+
+
 def gui_python():
     """An interpreter with pywebview and Qt WebEngine, or None."""
+    if not sys.platform.startswith("linux"):
+        return None
+    seen = set()
     for python in (sys.executable, os.environ.get("CROWDGPT_TEST_GUI_PYTHON")):
-        if not python: continue
+        if not python or python in seen: continue
+        seen.add(python)
+        if python == sys.executable and not _current_python_has_gui_packages():
+            continue
         try:
             ok = subprocess.run([python, "-c", "import requests, webview, qtpy, qtpy.QtWebEngineWidgets"],
                                 capture_output=True, timeout=60, env={**os.environ, "QT_QPA_PLATFORM": "offscreen"}).returncode == 0
@@ -90,11 +108,17 @@ def gui_python():
     return None
 
 
-PYTHON = gui_python() if sys.platform.startswith("linux") else None
-
-
-@unittest.skipUnless(PYTHON, "needs pywebview with Qt WebEngine (set CROWDGPT_TEST_GUI_PYTHON to an interpreter that has them)")
 class WindowTest(unittest.TestCase):
+    _python = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls._python = gui_python()
+        if not cls._python:
+            raise unittest.SkipTest(
+                "needs pywebview with Qt WebEngine (set CROWDGPT_TEST_GUI_PYTHON to an interpreter that has them)"
+            )
+
     def run_client(self, scenario, *argv, display=True, locale="en_US.UTF-8"):
         home = Path(tempfile.mkdtemp(prefix="crowdgpt-window-"))
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
@@ -106,7 +130,7 @@ class WindowTest(unittest.TestCase):
                    QTWEBENGINE_CHROMIUM_FLAGS="--disable-gpu --no-sandbox", PYTHONDONTWRITEBYTECODE="1")
         env.update(LANG=locale, LANGUAGE=locale.split(".")[0], LC_ALL=locale)      # the window's language is the system's
         if display: env["QT_QPA_PLATFORM"] = "offscreen"               # a window that is drawn nowhere
-        done = subprocess.run([PYTHON, str(home / "client.py"), *argv], cwd=home, env=env, capture_output=True, text=True, timeout=180)
+        done = subprocess.run([self._python, str(home / "client.py"), *argv], cwd=home, env=env, capture_output=True, text=True, timeout=180)
         log = home / "seen.jsonl"
         seen = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
         self.home = home

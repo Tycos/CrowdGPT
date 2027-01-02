@@ -1,7 +1,7 @@
 name: install-test
 
 # Installs CrowdGPT for real every night, starts it and uninstalls it again, on the CPU.
-#   release   the command from the README, what people get today
+#   release   the command from the README, what people get today (nightly / manual only)
 #   checkout  installer.py and the client from this commit, what they get after the next release
 # The installer window and the GPU packages are not covered.
 on:
@@ -34,7 +34,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        source: [release, checkout]
+        # PRs only test this commit; `release` fetches upstream main and belongs on nightly/manual runs.
+        source: ${{ github.event_name == 'pull_request' && fromJSON('["checkout"]') || fromJSON('["release", "checkout"]') }}
     env:
       PYTHONUTF8: "1"
     steps:

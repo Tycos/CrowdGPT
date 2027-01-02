@@ -114,6 +114,35 @@ class LayoutTest(unittest.TestCase):
         src = module_source("client")
         self.assertLess(src.index("\n_ensure_package()\n"), src.index("from crowdgpt"))
 
+    def test_tests_never_import_other_test_modules(self):
+        # CD-026: shared test helpers belong in tests/support/, never imported from another test_* module.
+        tests_dir = REPO / "tests"
+        violations = []
+        for path in sorted(tests_dir.rglob("*.py")):
+            if "__pycache__" in path.parts:
+                continue
+            rel = path.relative_to(tests_dir).as_posix()
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if any(part.startswith("test_") for part in alias.name.split(".")):
+                            violations.append(f"{rel}:{node.lineno} imports {alias.name}")
+                elif isinstance(node, ast.ImportFrom):
+                    mod = node.module or ""
+                    parts = [part for part in mod.split(".") if part]
+                    if any(part.startswith("test_") for part in parts):
+                        violations.append(f"{rel}:{node.lineno} imports from {mod}")
+                    elif node.level > 0 or mod in ("", "tests"):
+                        for alias in node.names:
+                            if alias.name.startswith("test_"):
+                                violations.append(f"{rel}:{node.lineno} imports {alias.name}")
+        self.assertEqual(
+            violations,
+            [],
+            "CD-026: move shared test helpers into tests/support/:\n" + "\n".join(violations),
+        )
+
 
 class EnsurePackageTest(unittest.TestCase):
     """`_ensure_package` against a fake install folder and a fake signed release."""
